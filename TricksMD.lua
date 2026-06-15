@@ -11,6 +11,7 @@ local MD_SPELL_ID = 34477      -- Misdirection (Hunter)
 -- Addon namespace
 TricksMD = {}
 TricksMD.tanks = {}
+TricksMD.extras = {}
 TricksMD.currentTank = nil
 TricksMD.spellName = nil
 TricksMD.pendingUpdate = false  -- Flag for queued macro updates
@@ -88,26 +89,74 @@ function TricksMD:GetTanks()
     return tanks
 end
 
-function TricksMD:GetCurrentTank()
-    local tanks = self:GetTanks()
-    self.tanks = tanks
+function TricksMD:GetExtras()
+    local extras = {}
+    local _, classToken = UnitClass("player")
 
-    if #tanks == 0 then
-        return nil
+    -- Hunter pet
+    if classToken == "HUNTER" and UnitExists("pet") then
+        local petName = UnitName("pet") or "Pet"
+        table.insert(extras, { display = petName .. " (Pet)", target = "pet" })
     end
 
-    -- Check if preferred tank is still valid
-    local preferredTank = TricksMDDB.preferredTank
-    if preferredTank then
-        for _, tank in ipairs(tanks) do
-            if tank == preferredTank then
-                return preferredTank
+    -- Non-player party members (Delve companions like Valeera)
+    if IsInGroup() then
+        local numMembers = GetNumGroupMembers()
+        local isRaid = IsInRaid()
+        for i = 1, numMembers do
+            local unit
+            if isRaid then
+                unit = "raid" .. i
+            else
+                unit = (i == numMembers) and "player" or ("party" .. i)
+            end
+            if UnitExists(unit) and not UnitIsPlayer(unit) and not UnitIsUnit(unit, "player") then
+                local name = UnitName(unit)
+                if name then
+                    table.insert(extras, { display = name, target = name })
+                end
             end
         end
     end
 
-    -- Return first tank alphabetically
-    return tanks[1]
+    return extras
+end
+
+function TricksMD:GetCurrentTank()
+    local tanks = self:GetTanks()
+    local extras = self:GetExtras()
+    self.tanks = tanks
+    self.extras = extras
+
+    local preferredTarget = TricksMDDB.preferredTank
+
+    -- Check preferred against tanks
+    if preferredTarget then
+        for _, tank in ipairs(tanks) do
+            if tank == preferredTarget then
+                return preferredTarget
+            end
+        end
+        -- Check preferred against extras
+        for _, extra in ipairs(extras) do
+            if extra.target == preferredTarget then
+                return preferredTarget
+            end
+        end
+    end
+
+    -- Default: first tank alphabetically
+    if #tanks > 0 then
+        return tanks[1]
+    end
+
+    -- Hunter fallback: pet if no tanks
+    local _, classToken = UnitClass("player")
+    if classToken == "HUNTER" and UnitExists("pet") then
+        return "pet"
+    end
+
+    return nil
 end
 
 --------------------------------------------------------------------------------
@@ -190,9 +239,10 @@ local function MenuInitialize(self, level)
     level = level or 1
 
     local tanks = TricksMD.tanks
+    local extras = TricksMD.extras
     local currentTank = TricksMD.currentTank
 
-    if #tanks == 0 then
+    if #tanks == 0 and #extras == 0 then
         local info = UIDropDownMenu_CreateInfo()
         info.text = "No tanks in group"
         info.disabled = true
@@ -218,6 +268,32 @@ local function MenuInitialize(self, level)
             CloseDropDownMenus()
         end
         UIDropDownMenu_AddButton(info, level)
+    end
+
+    -- Add extras section (pet, Delve companions) at the bottom
+    if #extras > 0 then
+        local sepInfo = UIDropDownMenu_CreateInfo()
+        sepInfo.text = ""
+        sepInfo.disabled = true
+        sepInfo.notCheckable = true
+        UIDropDownMenu_AddButton(sepInfo, level)
+
+        local extrasTitle = UIDropDownMenu_CreateInfo()
+        extrasTitle.text = "Other Targets"
+        extrasTitle.isTitle = true
+        extrasTitle.notCheckable = true
+        UIDropDownMenu_AddButton(extrasTitle, level)
+
+        for _, extra in ipairs(extras) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = extra.display
+            info.checked = (extra.target == currentTank)
+            info.func = function()
+                TricksMD:SelectTank(extra.target)
+                CloseDropDownMenus()
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
     end
 
     -- Add separator and cancel
@@ -351,7 +427,21 @@ local function OnEvent(self, event, ...)
         -- Clear preferred tank when leaving group
         TricksMDDB.preferredTank = nil
         TricksMD.lastAnnouncedTank = nil
+        TricksMD.extras = {}
         Print("Left group - tank preference cleared")
+
+    elseif event == "UNIT_PET" then
+        if TricksMD.disabled then return end
+
+        local success, result = TricksMD:UpdateMacro()
+        if success and result then
+            if result ~= TricksMD.lastAnnouncedTank then
+                local msg = "Tank target: " .. result
+                Print(msg)
+                RaidNotice_AddMessage(RaidWarningFrame, msg, ChatTypeInfo["RAID_WARNING"])
+                TricksMD.lastAnnouncedTank = result
+            end
+        end
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         -- Combat ended - process any pending macro updates
@@ -384,3 +474,4 @@ frame:RegisterEvent("ROLE_CHANGED_INFORM")
 frame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 frame:RegisterEvent("GROUP_LEFT")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")  -- For processing queued updates after combat
+frame:RegisterEvent("UNIT_PET")             -- For updating macro when Hunter's pet changes
