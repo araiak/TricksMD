@@ -1,8 +1,8 @@
-## Interface: 120005, 120007, 120100
+## Interface: 120005, 120007, 120100, 120105
 ## Title: TricksMD
 ## Notes: Automatically manages a macro for Tricks of the Trade or Misdirection targeting the current tank
 ## Author: Araiak
-## Version: 1.0.7
+## Version: 1.0.8
 ## SavedVariables: TricksMDDB
 
 TricksMD.lua
